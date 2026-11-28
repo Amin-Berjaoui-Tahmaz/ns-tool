@@ -1,0 +1,257 @@
+from ns_tool.trip_model import (
+    Trip,
+    at_station,
+    build_chains,
+    normalize_station,
+    parse_trip_row,
+    select_work_chains,
+    stations_match,
+    to_minutes,
+    touches_work,
+)
+
+# --------------------------------------------------------------------------
+# parse_trip_row
+# --------------------------------------------------------------------------
+
+
+def test_parse_trip_row_basic():
+    text = "08:24Rotterdam, Beurs (perron G08:58Zwolle, Station StadshagenR-net€ 4.99 Declarations"
+    trip = parse_trip_row("cb1", "Monday January 5, 2026", text)
+    assert trip == Trip(
+        "cb1",
+        "Monday January 5, 2026",
+        "08:24",
+        "Rotterdam, Beurs (perron G",
+        "08:58",
+        "Zwolle, Station Stadshagen",
+    )
+
+
+def test_parse_trip_row_missing_date_returns_none():
+    text = "08:24Rotterdam, Beurs08:58Zwolle€ 4.99"
+    assert parse_trip_row("cb1", None, text) is None
+
+
+def test_parse_trip_row_missing_text_returns_none():
+    assert parse_trip_row("cb1", "Monday January 5, 2026", None) is None
+
+
+def test_parse_trip_row_only_one_timestamp_returns_none():
+    # A row with just one HH:MM can't be split into dep/dest -- not a trip.
+    text = "08:24Rotterdam, Beurs€ 4.99"
+    assert parse_trip_row("cb1", "Monday January 5, 2026", text) is None
+
+
+def test_parse_trip_row_strips_carrier_from_destination():
+    text = "07:00Hoorn07:40AssenArriva€ 3.10"
+    trip = parse_trip_row("cb2", "Tuesday March 3, 2026", text)
+    assert trip is not None
+    assert trip.dest_station == "Assen"
+
+
+# --------------------------------------------------------------------------
+# stations_match / normalize_station
+# --------------------------------------------------------------------------
+
+
+def test_normalize_station_strips_rotterdam_prefix_and_platform():
+    assert normalize_station("Rotterdam, Beurs (perron G") == "beurs"
+
+
+def test_stations_match_exact():
+    assert stations_match("Zwolle", "Zwolle")
+
+
+def test_stations_match_substring_either_direction():
+    assert stations_match("Zwolle, Station Stadshagen", "Zwolle")
+    assert stations_match("Zwolle", "Zwolle, Station Stadshagen")
+
+
+def test_stations_match_rejects_unrelated_stations():
+    assert not stations_match("Zwolle", "Assen")
+
+
+def test_stations_match_empty_strings_never_match():
+    assert not stations_match("", "")
+    assert not stations_match("Zwolle", "")
+
+
+# --------------------------------------------------------------------------
+# to_minutes
+# --------------------------------------------------------------------------
+
+
+def test_to_minutes():
+    assert to_minutes("00:00") == 0
+    assert to_minutes("01:30") == 90
+    assert to_minutes("23:59") == 23 * 60 + 59
+
+
+# --------------------------------------------------------------------------
+# build_chains
+# --------------------------------------------------------------------------
+
+
+def _trip(
+    date: str, checkin: str, dep: str, checkout: str, dest: str, cb: str = "cb"
+) -> Trip:
+    return Trip(cb, date, checkin, dep, checkout, dest)
+
+
+def test_build_chains_links_adjacent_legs_within_gap():
+    d = "Monday January 5, 2026"
+    trips = [
+        _trip(d, "08:24", "Rotterdam, Beurs", "08:58", "Zwolle, Stadshagen"),
+        # 5 min transfer, station overlaps -> same chain
+        _trip(d, "09:03", "Zwolle, Stadshagen", "09:15", "Werkadres"),
+    ]
+    chains = build_chains(trips, max_gap_minutes=20)
+    assert len(chains) == 1
+    assert len(chains[0]) == 2
+
+
+def test_build_chains_splits_on_gap_too_large():
+    d = "Monday January 5, 2026"
+    trips = [
+        _trip(d, "08:24", "A", "08:58", "B"),
+        # 45 min gap > 20 min max -> new chain
+        _trip(d, "09:43", "B", "10:00", "C"),
+    ]
+    chains = build_chains(trips, max_gap_minutes=20)
+    assert len(chains) == 2
+
+
+def test_build_chains_splits_on_station_mismatch():
+    d = "Monday January 5, 2026"
+    trips = [
+        _trip(d, "08:24", "A", "08:58", "B"),
+        # quick transfer but stations don't match -> new chain
+        _trip(d, "09:00", "Z", "09:20", "C"),
+    ]
+    chains = build_chains(trips, max_gap_minutes=20)
+    assert len(chains) == 2
+
+
+def test_build_chains_splits_across_different_days():
+    trips = [
+        _trip("Monday January 5, 2026", "08:24", "A", "08:58", "B"),
+        _trip("Tuesday January 6, 2026", "08:24", "B", "08:58", "C"),
+    ]
+    chains = build_chains(trips, max_gap_minutes=20)
+    assert len(chains) == 2
+
+
+def test_build_chains_three_leg_journey_stays_one_chain():
+    # Regression case for the union-find -> linear-scan rewrite: a 3-leg
+    # same-day journey (metro -> bus -> arrival) must stay a single chain,
+    # not just pairwise-linked fragments.
+    d = "Wednesday January 7, 2026"
+    trips = [
+        _trip(d, "08:00", "Home", "08:20", "Hub"),
+        _trip(d, "08:25", "Hub", "08:50", "Transfer"),
+        _trip(d, "08:55", "Transfer", "09:10", "Work"),
+    ]
+    chains = build_chains(trips, max_gap_minutes=20)
+    assert len(chains) == 1
+    assert len(chains[0]) == 3
+
+
+def test_build_chains_sorts_out_of_order_input():
+    d = "Monday January 5, 2026"
+    trips = [
+        _trip(d, "09:03", "Zwolle", "09:15", "Werkadres"),
+        _trip(d, "08:24", "Rotterdam", "08:58", "Zwolle"),
+    ]
+    chains = build_chains(trips, max_gap_minutes=20)
+    assert len(chains) == 1
+    assert [t.checkin for t in chains[0]] == ["08:24", "09:03"]
+
+
+# --------------------------------------------------------------------------
+# touches_work / select_work_chains
+# --------------------------------------------------------------------------
+
+
+def test_touches_work_checks_both_legs():
+    work_stations = ["Zwolle", "Assen"]
+    t = _trip("d", "08:00", "Rotterdam", "08:30", "Zwolle, Stadshagen")
+    assert touches_work(t, work_stations)
+    t2 = _trip("d", "08:00", "Assen", "08:30", "Rotterdam")
+    assert touches_work(t2, work_stations)
+    t3 = _trip("d", "08:00", "Rotterdam", "08:30", "Utrecht")
+    assert not touches_work(t3, work_stations)
+
+
+def test_select_work_chains_includes_connecting_legs_not_touching_work():
+    # A chain should be selected in full if ANY leg touches work, even if
+    # other legs in the chain don't mention a work station themselves.
+    d = "Monday January 5, 2026"
+    trips = [
+        _trip(d, "08:00", "Home", "08:20", "Hub"),
+        _trip(d, "08:25", "Hub", "08:50", "Zwolle"),
+    ]
+    selected = select_work_chains(trips, ["Zwolle"], max_gap_minutes=20)
+    assert len(selected) == 2
+
+
+def test_select_work_chains_excludes_non_work_chains():
+    d = "Monday January 5, 2026"
+    trips = [
+        _trip(d, "08:00", "Home", "08:20", "Utrecht"),
+        _trip(d, "20:00", "Rotterdam", "20:30", "Zwolle"),
+    ]
+    selected = select_work_chains(trips, ["Zwolle"], max_gap_minutes=20)
+    assert [t.dest_station for t in selected] == ["Zwolle"]
+
+
+# --------------------------------------------------------------------------
+# home-to-home journeys (made-up home stations and times)
+# --------------------------------------------------------------------------
+
+HOME = ["Delft", "Amsterdam Zuid"]
+WORK = ["Zwolle", "Assen"]
+
+
+def test_home_journey_survives_checkout_checkin_station_mismatch():
+    # Bus checked out at Breda, checked in again at Den Haag HS: station
+    # chaining breaks here and used to drop the last leg home.
+    d = "Wednesday March 4, 2026"
+    trips = [
+        _trip(d, "07:50", "Delft", "08:00", "Den Haag HS"),
+        _trip(d, "08:05", "Den Haag HS", "09:00", "Zwolle, Station Stadshagen"),
+        _trip(d, "17:00", "Zwolle, Station Stadshagen", "18:00", "Breda"),
+        _trip(d, "18:01", "Den Haag HS", "18:10", "Delft"),
+    ]
+    assert len(select_work_chains(trips, WORK, 20, HOME)) == 4
+    assert len(select_work_chains(trips, WORK, 20)) == 3  # old behaviour
+
+
+def test_home_journey_excludes_non_work_evening_trip():
+    d = "Tuesday March 3, 2026"
+    trips = [
+        _trip(d, "07:45", "Delft", "07:55", "Den Haag HS"),
+        _trip(d, "08:00", "Den Haag HS", "08:50", "Zwolle, Station Stadshagen"),
+        _trip(d, "17:10", "Zwolle Stadshagen", "17:25", "Alkmaar"),
+        _trip(d, "17:30", "Alkmaar", "18:00", "Rotterdam Centraal"),
+        _trip(d, "18:05", "Rotterdam Centraal", "18:20", "Delft"),
+        _trip(d, "20:00", "Delft", "20:15", "Rotterdam Centraal"),
+    ]
+    selected = select_work_chains(trips, WORK, 20, HOME)
+    assert [t.checkin for t in selected] == ["07:45", "08:00", "17:10", "17:30", "18:05"]
+
+
+def test_home_station_is_whole_word():
+    assert at_station("Amsterdam Zuid", HOME)
+    assert at_station("Delft, Station", HOME)
+    assert not at_station("Amsterdam Zuidas", HOME)
+    assert not at_station("Amsterdam, Zuidoost", HOME)
+
+
+def test_day_without_home_falls_back_to_chaining():
+    d = "Friday September 4, 2026"
+    trips = [
+        _trip(d, "08:00", "Utrecht", "08:40", "Zwolle"),
+        _trip(d, "12:00", "Breda", "12:30", "Tilburg"),
+    ]
+    assert [t.dep_station for t in select_work_chains(trips, WORK, 20, HOME)] == ["Utrecht"]
