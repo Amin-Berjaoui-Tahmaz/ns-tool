@@ -33,6 +33,7 @@ from playwright.sync_api import Page, sync_playwright
 
 from .cli import open_browser, select_and_declare
 from .config import DEFAULT_CONFIG_PATH, load_config
+from .ns_dom import show_download_bar
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,7 @@ def show_period(page: Page, option: str) -> None:
 
 
 def download_statement(page: Page, download_dir: Path) -> Path:
+    show_download_bar(page)
     button = page.locator("mns-transaction-download-bar nes-button").filter(
         has_text=re.compile("download", re.I)
     )

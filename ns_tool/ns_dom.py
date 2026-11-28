@@ -22,6 +22,8 @@ class ScrapedRow(TypedDict):
 
 logger = logging.getLogger(__name__)
 
+BAR_RADIOS = "mns-transaction-download-bar input[type=radio]"
+
 # English ("Monday September 1, 2026") or Dutch ("maandag 1 september
 # 2026") day headings -- only used to group trips by day, so either works.
 DATE_RE = (
@@ -277,13 +279,24 @@ def get_declared_count(page: Page) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+def show_download_bar(page: Page) -> None:
+    """Scroll the bottom download bar into view and wait for its radios.
+
+    Mijn NS only renders the bar (both radios and the Download button) while
+    it is in the viewport; scrolled away, it is removed from the DOM.
+    """
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    page.locator(BAR_RADIOS).nth(1).wait_for(timeout=15000)
+
+
 def switch_to_declarations(page: Page) -> Optional[int]:
     """Switches the bottom filter bar to "X declarations" so the person
     can see exactly what's about to be downloaded and click Download
     themselves -- deliberately not automated, since a human needs to
     review before that happens. Returns the declared count shown after
     switching, or None if it couldn't be read."""
-    radios = page.locator("input[type=radio]")
+    show_download_bar(page)
+    radios = page.locator(BAR_RADIOS)
     n = radios.count()
     logger.debug("found %d radio button(s) on the page", n)
     if n < 2:
@@ -294,6 +307,7 @@ def switch_to_declarations(page: Page) -> Optional[int]:
     radios.nth(1).check(force=True)  # second radio = the "declarations" one
     time.sleep(1)  # give Angular a tick to recompute the filtered list
 
+    show_download_bar(page)
     if not radios.nth(1).is_checked():
         raise RuntimeError(
             "The 'declarations' radio did not register as checked."
@@ -308,7 +322,8 @@ def switch_to_all_trips(page: Page) -> None:
     download, which prevents the next declarations view from being
     properly refreshed.
     """
-    radios = page.locator("input[type=radio]")
+    show_download_bar(page)
+    radios = page.locator(BAR_RADIOS)
     n = radios.count()
 
     logger.debug("found %d radio button(s) on the page", n)
@@ -322,6 +337,7 @@ def switch_to_all_trips(page: Page) -> None:
 
     time.sleep(1)
 
+    show_download_bar(page)
     if not radios.nth(0).is_checked():
         raise RuntimeError(
             "The 'all trips' radio did not register as checked."
