@@ -89,11 +89,14 @@ def period_option(start: date, today: date) -> str:
     )
 
 
+HISTORY_LINK_RE = re.compile(
+    r"journey history|reishistorie|reistransacties|reisgeschiedenis", re.I
+)
+
+
 def show_period(page: Page, option: str) -> None:
     """Open Reishistorie, pick this/last month in the period dropdown, click Tonen."""
-    page.get_by_role(
-        "link", name=re.compile(r"journey history|reishistorie|reistransacties", re.I)
-    ).first.click()
+    page.get_by_role("link", name=HISTORY_LINK_RE).first.click()
     select = page.locator("#filter-period-control")
     select.wait_for(timeout=30000)
 
