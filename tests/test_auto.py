@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from ns_tool.auto import PERIOD_OPTIONS, month_bounds, notify, period_option
+from ns_tool.auto import HISTORY_LINK_RE, PERIOD_OPTIONS, month_bounds, notify, period_option
 from ns_tool.ns_dom import DATE_RE
 
 
@@ -20,6 +20,13 @@ def test_period_option_only_this_or_last_month():
     assert period_option(date(2025, 12, 1), date(2026, 1, 15)) == "last"
     with pytest.raises(RuntimeError, match="by hand"):
         period_option(date(2026, 8, 1), today)
+
+
+@pytest.mark.parametrize(
+    "label", ["Bekijk reisgeschiedenis", "Journey history", "Reishistorie", "Reistransacties"]
+)
+def test_dashboard_history_link(label):
+    assert HISTORY_LINK_RE.search(label)
 
 
 def test_period_dropdown_labels_match_real_page():
